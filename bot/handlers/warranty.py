@@ -4,6 +4,7 @@ Klaim garansi kendala akun/produk dan penyelesaian tiket oleh admin.
 """
 
 from datetime import datetime
+from html import escape as html_escape
 import logging
 from aiogram import Bot, F, Router
 from aiogram.fsm.context import FSMContext
@@ -14,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import settings
 from database import crud
 from bot.keyboards.admin_kb import ticket_admin_kb
-from bot.keyboards.user_kb import back_to_main_kb
+from bot.keyboards.user_kb import back_to_main_kb, copy_only_kb
 
 logger = logging.getLogger(__name__)
 router = Router(name="warranty_router")
@@ -192,11 +193,11 @@ async def process_admin_replacement(
         # Kirim kredensial baru ke pembeli dengan proteksi content
         buyer_msg = (
             f"🎉 <b>KLAIM GARANSI DISETUJUI & SELESAI!</b>\n\n"
-            f"🆔 <b>Tiket:</b> <code>{ticket_code}</code>\n"
+            f"🆔 <b>Tiket:</b> <code>{html_escape(ticket_code)}</code>\n"
             f"━━━━━━━━━━━━━━━━━━━━━\n"
             f"🔑 <b>DATA AKUN PENGGANTI ANDA:</b>\n\n"
-            f"<code>{replacement_text}</code>\n\n"
-            f"<i>💡 Ketuk teks abu-abu di atas untuk menyalin langsung.</i>\n"
+            f"<code>{html_escape(replacement_text)}</code>\n\n"
+            f"📋 <i>Ketuk tombol Salin di bawah untuk menyalin akun pengganti.</i>\n"
             f"━━━━━━━━━━━━━━━━━━━━━\n"
             f"Mohon maaf atas ketidaknyamanannya. Selamat menikmati kembali!"
         )
@@ -206,6 +207,9 @@ async def process_admin_replacement(
                 text=buyer_msg,
                 parse_mode="HTML",
                 protect_content=True,
+                reply_markup=copy_only_kb(
+                    [replacement_text], label="📋 Salin Akun Pengganti"
+                ),
             )
             await message.answer(f"✅ Akun pengganti berhasil dikirimkan ke pembeli untuk tiket #{ticket_code}!")
         except Exception as e:

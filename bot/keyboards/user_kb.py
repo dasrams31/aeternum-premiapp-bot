@@ -2,8 +2,10 @@
 Aeternum PremiApp Bot - Keyboard Antarmuka Pengguna (User UI & MiniApp)
 """
 
+import logging
 from typing import List, Optional
 from aiogram.types import (
+    CopyTextButton,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
@@ -14,6 +16,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 
 from config import settings
 from database.models import Category, Product, Transaction
+
+logger = logging.getLogger(__name__)
 
 # Deep-link checkout ke DM bot. Cerminan BOT_DEEP_LINK_BASE di
 # bot/services/broadcast.py (username bot tidak pernah berubah).
@@ -356,7 +360,81 @@ def contact_admin_kb(invoice_id: Optional[str] = None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def delivery_kb(invoice_id: str, confirmed: bool = False) -> InlineKeyboardMarkup:
+# Batas panjang teks tombol salin (Bot API: CopyTextButton.text 1-256 karakter).
+COPY_TEXT_MAX_LEN = 256
+
+
+def _copy_label(content: str, index: int, total: int) -> str:
+    """Label tombol salin: 'Salin Link' bila isinya URL, 'Salin Akun' bila bukan."""
+    base = "Salin Link" if content.strip().startswith("http") else "Salin Akun"
+    if total > 1:
+        base = f"{base} {index + 1}"
+    return f"📋 {base}"
+
+
+def _add_copy_rows(
+    builder: InlineKeyboardBuilder,
+    copy_items: Optional[List[str]],
+    copy_label: Optional[str] = None,
+) -> None:
+    """Tambah satu baris tombol salin per item di atas keyboard yang ada.
+
+    copy_label: bila diisi dan hanya ada satu item, label tombol memakai
+    nilai ini (mis. 'Salin Konten' buat TEXT_STATIC).
+    """
+    if not copy_items:
+        return
+    for index, item in enumerate(copy_items):
+        if not item or len(item) > COPY_TEXT_MAX_LEN:
+            logger.warning(
+                "Tombol salin dilewati: item kosong atau %d karakter (batas %d)",
+                len(item or ""),
+                COPY_TEXT_MAX_LEN,
+            )
+            continue
+        label = (
+            copy_label
+            if copy_label and len(copy_items) == 1
+            else _copy_label(item, index, len(copy_items))
+        )
+        builder.row(
+            InlineKeyboardButton(
+                text=label,
+                copy_text=CopyTextButton(text=item),
+            )
+        )
+
+
+def copy_only_kb(
+    copy_items: Optional[List[str]], label: str = "📋 Salin Akun"
+) -> InlineKeyboardMarkup:
+    """Keyboard yang hanya berisi tombol salin (mis. pesan garansi)."""
+    builder = InlineKeyboardBuilder()
+    if copy_items and len(copy_items) == 1 and copy_items[0]:
+        item = copy_items[0]
+        if len(item) <= COPY_TEXT_MAX_LEN:
+            builder.row(
+                InlineKeyboardButton(
+                    text=label, copy_text=CopyTextButton(text=item)
+                )
+            )
+        else:
+            logger.warning(
+                "Tombol salin dilewati: item %d karakter (batas %d)",
+                len(item),
+                COPY_TEXT_MAX_LEN,
+            )
+    else:
+        _add_copy_rows(builder, copy_items)
+    return builder.as_markup()
+
+
+def delivery_kb(
+    invoice_id: str,
+    confirmed: bool = False,
+    copy_items: Optional[List[str]] = None,
+    copy_label: Optional[str] = None,
+) -> InlineKeyboardMarkup:
     """Tombol pesan pengiriman sukses, pola BWR.
 
     Sudah terima (konfirmasi ke admin, sekali per invoice) / Komplain
@@ -365,8 +443,15 @@ def delivery_kb(invoice_id: str, confirmed: bool = False) -> InlineKeyboardMarku
     via t.me/dasrams, tetap ada).
 
     Bila confirmed=True baris "Sudah terima" dihilangkan (sudah ditekan).
+
+    copy_items: isi akun/link per item; tiap item jadi satu tombol
+    "Salin" (CopyTextButton) di atas baris lain. Tombol salin bekerja
+    di dalam pesan protect_content, tempat blok kode tidak bisa dicopy
+    dari HP. Item lebih dari 256 karakter dilewati (batas Bot API) dan
+    dicatat ke log.
     """
     builder = InlineKeyboardBuilder()
+    _add_copy_rows(builder, copy_items, copy_label)
     if not confirmed:
         builder.row(
             InlineKeyboardButton(
@@ -406,8 +491,12 @@ def delivery_kb(invoice_id: str, confirmed: bool = False) -> InlineKeyboardMarku
     return builder.as_markup()
 
 
-def history_detail_kb(invoice_id: str, is_paid: bool) -> InlineKeyboardMarkup:
+def history_detail_kb(
+    invoice_id: str, is_paid: bool, copy_items: Optional[List[str]] = None
+) -> InlineKeyboardMarkup:
+    """Keyboard detail riwayat; copy_items menambah tombol salin per item di atas."""
     builder = InlineKeyboardBuilder()
+    _add_copy_rows(builder, copy_items)
     if is_paid:
         builder.row(
             InlineKeyboardButton(text="⭐ Beri Ulasan", callback_data=f"ask_rate_{invoice_id}"),

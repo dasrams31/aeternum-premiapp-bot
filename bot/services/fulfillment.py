@@ -4,9 +4,11 @@ Pengiriman produk instan, finalisasi stok terjual permanen, masa aktif langganan
 """
 
 from datetime import datetime, timedelta, timezone
+from html import escape as html_escape
 import logging
 import os
 import re
+from typing import List
 from aiogram import Bot
 from aiogram.types import FSInputFile
 from sqlalchemy import select
@@ -18,6 +20,24 @@ from config import settings
 from bot.keyboards.user_kb import delivery_kb
 
 logger = logging.getLogger(__name__)
+
+# Pemisah antar item di konten terkirim (dipakai juga buat tombol Salin di
+# riwayat: delivered_content dipecah lagi pakai pemisah yang sama).
+ITEM_SEPARATOR = "\n\n────────────────────\n\n"
+
+
+def split_delivered_items(delivered_content: str | None) -> List[str]:
+    """Pecah konten terkirim jadi item per akun/link untuk tombol Salin.
+
+    Kembalikan [] bila konten bukan daftar item (marker FILE:/TOPUP:,
+    kosong, atau None). Tiap item dipakai mentah sebagai teks tombol
+    salin (tanpa escape HTML, karena CopyTextButton membawa teks biasa).
+    """
+    if not delivered_content:
+        return []
+    if delivered_content.startswith(("FILE:", "TOPUP:")):
+        return []
+    return [part for part in delivered_content.split(ITEM_SEPARATOR) if part.strip()]
 
 # Folder toko di server ini yang menyimpan zip script (sumber DOWNLOAD_URL di item).
 SHOP_DOWNLOADS_DIR = "/home/ubuntu/aeterra-shop/public/downloads"
@@ -95,7 +115,7 @@ async def deliver_purchased_product(
     # Jumlah unit yang dibeli (1-10); transaksi lama bernilai 1.
     quantity = int(getattr(transaction, "quantity", 1) or 1)
     product_label = (
-        f"{product.name} × {quantity}" if quantity > 1 else product.name
+        f"{html_escape(product.name)} × {quantity}" if quantity > 1 else html_escape(product.name)
     )
 
     # Hapus pesan invoice QRIS agar tidak menumpuk di chat pembeli
@@ -132,12 +152,20 @@ async def deliver_purchased_product(
 
             # Gabungkan isi semua item, dipisah garis; tiap item sudah
             # didekripsi oleh finalize_reserved_stock_multi.
-            delivered_text = "\n\n────────────────────\n\n".join(
+            delivered_text = ITEM_SEPARATOR.join(
                 item.content for item in items
+            )
+            # Satu blok kode per item (bukan satu blok gabungan), supaya
+            # pembeli bisa menyalin satu akun saja; tombol Salin di bawah
+            # adalah jalur utama (blok kode tidak bisa dicopy di pesan
+            # protect_content).
+            item_blocks = ITEM_SEPARATOR.join(
+                f"{'Link' if item.content.strip().startswith('http') else 'Akun'} {i + 1}:\n<code>{html_escape(item.content)}</code>"
+                for i, item in enumerate(items)
             )
 
             war_badge = "❌ Tidak Ada Garansi" if product.warranty_type == "NONE" else ("⚡ Garansi 24 Jam" if product.warranty_type == "24_HOURS" else "📝 Garansi Khusus")
-            war_desc = f"\n<i>{product.warranty_note}</i>" if product.warranty_note else ""
+            war_desc = f"\n<i>{html_escape(product.warranty_note)}</i>" if product.warranty_note else ""
 
             message_text = (
                 f"🎉 <b>PEMBAYARAN BERHASIL & TERKONFIRMASI!</b>\n\n"
@@ -145,8 +173,8 @@ async def deliver_purchased_product(
                 f"🧾 <b>No. Invoice:</b> <code>{transaction.id}</code>\n"
                 f"━━━━━━━━━━━━━━━━━━━━━\n"
                 f"🔑 <b>DETAIL KREDENSIAL / LISENSI ANDA:</b>\n\n"
-                f"<code>{delivered_text}</code>\n\n"
-                f"<i>💡 Ketuk kotak abu-abu di atas untuk menyalin langsung.</i>\n"
+                f"{item_blocks}\n\n"
+                f"📋 <i>Ketuk tombol Salin di bawah untuk menyalin akun yang kamu mau.</i>\n"
                 f"📞 <b>Konfirmasi pembelian:</b> @dasrams\n"
                 f"━━━━━━━━━━━━━━━━━━━━━\n"
                 f"🛡️ <b>KETENTUAN GARANSI:</b>\n"
@@ -160,7 +188,10 @@ async def deliver_purchased_product(
                 text=message_text,
                 parse_mode="HTML",
                 protect_content=True,
-                reply_markup=delivery_kb(transaction.id),
+                reply_markup=delivery_kb(
+                    transaction.id,
+                    copy_items=[item.content for item in items],
+                ),
             )
 
             # Kirim zip script menyusul (hanya produk script yang punya file).
@@ -179,7 +210,7 @@ async def deliver_purchased_product(
         elif product.product_type == "TEXT_STATIC":
             delivered_text = product.text_content or "Silahkan chat admin melalui bot atau melalui @dasrams untuk aktivasi/konfirmasi akun."
             war_badge = "❌ Tidak Ada Garansi" if product.warranty_type == "NONE" else ("⚡ Garansi 24 Jam" if product.warranty_type == "24_HOURS" else "📝 Garansi Khusus")
-            war_desc = f"\n<i>{product.warranty_note}</i>" if product.warranty_note else ""
+            war_desc = f"\n<i>{html_escape(product.warranty_note)}</i>" if product.warranty_note else ""
 
             message_text = (
                 f"🎉 <b>PEMBAYARAN BERHASIL & TERKONFIRMASI!</b>\n\n"
@@ -187,7 +218,8 @@ async def deliver_purchased_product(
                 f"🧾 <b>No. Invoice:</b> <code>{transaction.id}</code>\n"
                 f"━━━━━━━━━━━━━━━━━━━━━\n"
                 f"📝 <b>KONTEN PRODUK / AKSES:</b>\n\n"
-                f"{delivered_text}\n\n"
+                f"<code>{html_escape(delivered_text)}</code>\n\n"
+                f"📋 <i>Ketuk tombol Salin di bawah untuk menyalin konten di atas.</i>\n"
                 f"━━━━━━━━━━━━━━━━━━━━━\n"
                 f"🛡️ <b>KETENTUAN GARANSI:</b>\n"
                 f"<b>{war_badge}</b>{war_desc}\n"
@@ -201,7 +233,11 @@ async def deliver_purchased_product(
                 text=message_text,
                 parse_mode="HTML",
                 protect_content=True,
-                reply_markup=delivery_kb(transaction.id),
+                reply_markup=delivery_kb(
+                    transaction.id,
+                    copy_items=[delivered_text],
+                    copy_label="📋 Salin Konten",
+                ),
             )
 
         # ==========================================
@@ -213,7 +249,7 @@ async def deliver_purchased_product(
                 return False
 
             war_badge = "❌ Tidak Ada Garansi" if product.warranty_type == "NONE" else ("⚡ Garansi 24 Jam" if product.warranty_type == "24_HOURS" else "📝 Garansi Khusus")
-            war_desc = f"\n<i>{product.warranty_note}</i>" if product.warranty_note else ""
+            war_desc = f"\n<i>{html_escape(product.warranty_note)}</i>" if product.warranty_note else ""
 
             caption = (
                 f"🎉 <b>PEMBAYARAN BERHASIL!</b>\n\n"
@@ -242,7 +278,7 @@ async def deliver_purchased_product(
                 return False
 
             war_badge = "❌ Tidak Ada Garansi" if product.warranty_type == "NONE" else ("⚡ Garansi 24 Jam" if product.warranty_type == "24_HOURS" else "📝 Garansi Khusus")
-            war_desc = f"\n<i>{product.warranty_note}</i>" if product.warranty_note else ""
+            war_desc = f"\n<i>{html_escape(product.warranty_note)}</i>" if product.warranty_note else ""
 
             invite_link = await bot.create_chat_invite_link(
                 chat_id=product.vip_chat_id,
@@ -257,7 +293,9 @@ async def deliver_purchased_product(
                 f"🧾 <b>No. Invoice:</b> <code>{transaction.id}</code>\n"
                 f"━━━━━━━━━━━━━━━━━━━━━\n"
                 f"🔗 <b>TAUTAN UNDANGAN VIP ANDA:</b>\n\n"
-                f"👉 <a href='{invite_link.invite_link}'>Klik Di Sini untuk Bergabung</a>\n\n"
+                f"👉 <a href='{html_escape(invite_link.invite_link, quote=True)}'>Klik Di Sini untuk Bergabung</a>\n\n"
+                f"<code>{html_escape(invite_link.invite_link)}</code>\n\n"
+                f"📋 <i>Ketuk tombol Salin di bawah untuk menyalin tautannya.</i>\n"
                 f"<i>⚠️ Tautan ini eksklusif dan hanya berlaku untuk 1 kali penggunaan.</i>\n"
                 f"━━━━━━━━━━━━━━━━━━━━━\n"
                 f"🛡️ <b>KETENTUAN GARANSI:</b>\n"
@@ -269,7 +307,9 @@ async def deliver_purchased_product(
                 text=message_text,
                 parse_mode="HTML",
                 protect_content=True,
-                reply_markup=delivery_kb(transaction.id),
+                reply_markup=delivery_kb(
+                    transaction.id, copy_items=[invite_link.invite_link]
+                ),
             )
 
         # ==========================================

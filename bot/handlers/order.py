@@ -23,7 +23,7 @@ from bot.keyboards.user_kb import (
     invoice_kb,
 )
 from bot.services.broadcast import notify_admin_checkout_attempt
-from bot.services.fulfillment import deliver_purchased_product
+from bot.services.fulfillment import deliver_purchased_product, split_delivered_items
 from bot.services.qris import (
     find_available_unique_amount,
     generate_qr_input_file,
@@ -343,7 +343,13 @@ async def cb_confirm_admin(
         await callback.answer("Sudah dikonfirmasi sebelumnya.", show_alert=True)
         if callback.message:
             try:
-                await callback.message.edit_reply_markup(reply_markup=delivery_kb(invoice_id, confirmed=True))
+                await callback.message.edit_reply_markup(
+                    reply_markup=delivery_kb(
+                        invoice_id,
+                        confirmed=True,
+                        copy_items=split_delivered_items(trx.delivered_content),
+                    )
+                )
             except Exception:
                 pass
         return
@@ -405,7 +411,13 @@ async def cb_confirm_admin(
 
     if callback.message:
         try:
-            await callback.message.edit_reply_markup(reply_markup=delivery_kb(invoice_id, confirmed=True))
+            await callback.message.edit_reply_markup(
+                reply_markup=delivery_kb(
+                    invoice_id,
+                    confirmed=True,
+                    copy_items=split_delivered_items(trx.delivered_content),
+                )
+            )
         except Exception:
             pass
     await callback.answer("✅ Konfirmasi terkirim ke admin. Silakan chat admin via tombol Chat penjual atau Hubungi Admin.")
