@@ -424,7 +424,32 @@ class GoPayDirectGateway:
         return None
 
 
+class DisabledGateway:
+    """No-op gateway: KlikQRIS dimatikan (perintah user 2026-12-02).
+
+    Semua checkout memakai QRIS toko (statis) lewat fallback
+    make_dynamic_qris() di tiap call site. create/check selalu None
+    sehingga tidak ada request keluar ke KlikQRIS. Verifikasi signature
+    tetap didelegasikan ke KlikQRISGateway supaya callback lama yang
+    telat datang masih bisa diverifikasi dan diproses.
+    """
+
+    def __init__(self) -> None:
+        self._klikqris = KlikQRISGateway()
+
+    async def create_qris_transaction(self, *args, **kwargs):
+        return None
+
+    async def check_payment_status(self, *args, **kwargs):
+        return None
+
+    def verify_webhook_signature(self, *args, **kwargs):
+        return self._klikqris.verify_webhook_signature(*args, **kwargs)
+
+
 def get_payment_gateway():
-    # Only KlikQRIS is active (user order 2026-10-26).
+    # KlikQRIS OFF (perintah user 2026-12-02): pakai QRIS toko saja.
+    # KlikQRISGateway tetap ada di file ini; nyalakan lagi dengan
+    # mengembalikan `return KlikQRISGateway()` di sini.
     # BayarGG, NirvaPay, Tripay and GoPay are disabled.
-    return KlikQRISGateway()
+    return DisabledGateway()

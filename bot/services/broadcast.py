@@ -162,8 +162,8 @@ async def notify_admin_checkout_attempt(
         gw_line = "✅ <b>Gateway:</b> OK, QR KlikQRIS terbit."
     else:
         gw_line = (
-            "⚠️ <b>Gateway:</b> GAGAL, QR fallback (bukan QR KlikQRIS). "
-            "Pembeli mungkin bayar ke QRIS statis, cek manual."
+            "🏪 <b>QRIS:</b> QRIS toko (statis). "
+            "Pembeli bayar ke QRIS toko, cek mutasi lalu Terima manual."
         )
     qty_line = (
         f"🔢 <b>Jumlah:</b> {quantity}x\n" if int(quantity or 1) > 1 else ""
