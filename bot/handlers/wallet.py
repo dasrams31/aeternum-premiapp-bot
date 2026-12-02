@@ -487,6 +487,13 @@ async def cb_pay_with_balance(
         quantity=quantity,
     )
 
+    # Saldo sudah dipotong di atas: tandai LUNAS DULU sebelum deliver,
+    # supaya bila pengiriman gagal transaksi tetap tercatat PAID (bukan
+    # PENDING) dan percobaan ulang tidak memfinalisasi stok baru.
+    trx = await crud.mark_transaction_paid(
+        session=session, transaction_id=trx.id
+    ) or trx
+
     # Kirim produk instan ke pembeli
     await deliver_purchased_product(
         bot=bot, session=session, transaction=trx, product=product

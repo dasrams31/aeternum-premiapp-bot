@@ -12,6 +12,7 @@ import os
 from typing import Optional
 
 from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -226,6 +227,26 @@ async def api_create_order(
         if not user:
             user, _ = await crud.get_or_create_user(session=session, user_id=req.user_id)
 
+        # Validasi ID Telegram pembeli: checkout web store menerima user_id
+        # apa saja tanpa pengecekan, sehingga ID yang salah/tidak ada tetap
+        # bisa membuat invoice — pembayarannya masuk, tapi barang tidak
+        # pernah bisa dikirim (chat tidak ditemukan) dan stok termakan.
+        # Tolak hanya bila Telegram secara positif menyatakan chat tidak
+        # ada; gangguan jaringan/API tidak boleh menggagalkan checkout.
+        if bot_instance:
+            try:
+                await bot_instance.get_chat(req.user_id)
+            except TelegramBadRequest as e:
+                if "chat not found" in str(e).lower() or "user not found" in str(e).lower():
+                    raise HTTPException(
+                        status_code=400,
+                        detail="ID Telegram tidak ditemukan. Pastikan kamu sudah membuka bot @aeternum_premibot dan memakai ID yang benar.",
+                    )
+            except HTTPException:
+                raise
+            except Exception:
+                pass
+
         timestamp = datetime.utcnow().strftime("%Y%m%d%H%M")
         expired_at = datetime.utcnow() + timedelta(minutes=15)
 
@@ -321,6 +342,11 @@ async def api_create_order(
                 payment_method="BALANCE",
             )
             if bot_instance:
+                # Saldo sudah dipotong: tandai LUNAS DULU sebelum deliver,
+                # supaya bila pengiriman gagal transaksi tetap tercatat PAID.
+                trx = await crud.mark_transaction_paid(
+                    session=session, transaction_id=trx.id
+                ) or trx
                 await deliver_purchased_product(
                     bot=bot_instance, session=session, transaction=trx, product=product
                 )
@@ -603,6 +629,15 @@ async def handle_payment_webhook(
             logger.error(f"Produk #{trx.product_id} tidak ditemukan!")
             return JSONResponse(content={"success": False, "message": "Product not found"}, status_code=404)
 
+        # Tandai LUNAS DULU sebelum deliver: callback gateway bisa datang
+        # berkali-kali untuk invoice yang sama, dan penjaga "sudah PAID"
+        # di atas hanya bekerja bila status benar-benar sudah PAID.
+        # Tanpa ini, tiap callback duplikat memfinalisasi stok baru
+        # sementara transaksinya tetap PENDING selamanya.
+        trx = await crud.mark_transaction_paid(
+            session=session, transaction_id=trx.id
+        ) or trx
+
         if bot_instance:
             delivered = await deliver_purchased_product(
                 bot=bot_instance,
@@ -781,6 +816,14 @@ async def handle_gopay_mutation_webhook(
         if not product:
             logger.error(f"Produk #{trx.product_id} tidak ditemukan!")
             return JSONResponse(content={"success": False, "message": "Product not found"}, status_code=404)
+
+        # Tandai LUNAS DULU sebelum deliver (alasan sama seperti callback
+        # KlikQRIS di atas): notifikasi mutasi bisa datang berkali-kali
+        # untuk satu pembayaran, dan tanpa status PAID tiap duplikat
+        # memfinalisasi stok baru sementara transaksinya tetap PENDING.
+        trx = await crud.mark_transaction_paid(
+            session=session, transaction_id=trx.id
+        ) or trx
 
         if bot_instance:
             delivered = await deliver_purchased_product(

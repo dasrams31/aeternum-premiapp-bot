@@ -117,6 +117,14 @@ async def start_auto_payment_poller(bot: Bot, interval_seconds: int = 6) -> None
                         else:
                             product = await crud.get_product_by_id(session=session, product_id=trx.product_id)
                             if product:
+                                # Tandai LUNAS DULU sebelum deliver: bila
+                                # pengiriman gagal (DM pembeli tidak bisa
+                                # dikirim), transaksi tetap tercatat PAID
+                                # dan siklus poller berikutnya tidak
+                                # memproses invoice yang sama berulang kali.
+                                trx = await crud.mark_transaction_paid(
+                                    session=session, transaction_id=trx.id
+                                ) or trx
                                 delivered = await deliver_purchased_product(
                                     bot=bot, session=session, transaction=trx, product=product
                                 )

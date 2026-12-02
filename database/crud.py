@@ -729,20 +729,47 @@ async def finalize_reserved_stock_multi(
     (lock dilepas, return []) supaya tidak terjadi pengiriman sebagian.
     Konten tiap item didekripsi sebelum dikembalikan. List kosong = stok
     benar-benar habis.
+
+    IDEMPOTEN: item yang SUDAH terjual atas invoice ini dipakai ulang dulu.
+    Percobaan deliver sebelumnya bisa saja sudah memfinalisasi item lalu
+    gagal mengirim DM ke pembeli (chat tidak ditemukan) — pemanggilan ulang
+    untuk invoice yang sama TIDAK BOLEH memakan stok segar lagi. Total item
+    yang pernah ditandai terjual untuk satu invoice tidak pernah melebihi
+    quantity.
     """
     if quantity < 1:
         return []
+    # 0. Pakai ulang item yang sudah terjual atas invoice ini (bila ada).
+    stmt_sold = (
+        select(ProductItem)
+        .where(ProductItem.product_id == product_id)
+        .where(ProductItem.transaction_id == transaction_id)
+        .where(ProductItem.is_sold.is_(True))
+        .order_by(ProductItem.id)
+        .limit(quantity)
+    )
+    res_sold = await session.execute(stmt_sold)
+    reused = list(res_sold.scalars().all())
+    if len(reused) >= quantity:
+        for item in reused[:quantity]:
+            # Refresh dulu: objek yang sama bisa saja sudah memegang konten
+            # terdekripsi di identity map dari pemanggilan sebelumnya.
+            await session.refresh(item)
+            item.content = decrypt_text(item.content)
+        return reused[:quantity]
+
+    need = quantity - len(reused)
     stmt = (
         select(ProductItem)
         .where(ProductItem.reserved_by_trx == transaction_id)
         .where(ProductItem.is_sold.is_(False))
         .with_for_update(skip_locked=True)
-        .limit(quantity)
+        .limit(need)
     )
     res = await session.execute(stmt)
-    items = list(res.scalars().all())
+    fresh = list(res.scalars().all())
 
-    if len(items) < quantity:
+    if len(reused) + len(fresh) < quantity:
         now = datetime.utcnow()
         stmt_fallback = (
             select(ProductItem)
@@ -755,18 +782,21 @@ async def finalize_reserved_stock_multi(
                 )
             )
             .with_for_update(skip_locked=True)
-            .limit(quantity - len(items))
+            .limit(quantity - len(reused) - len(fresh))
         )
         res_fallback = await session.execute(stmt_fallback)
-        items.extend(list(res_fallback.scalars().all()))
+        fresh.extend(list(res_fallback.scalars().all()))
 
-    if len(items) < quantity:
+    if len(reused) + len(fresh) < quantity:
         # Stok kurang: jangan tandai apa pun sebagai terjual.
+        # (Item yang sudah terjual atas invoice ini pada percobaan
+        # sebelumnya tetap terjual; rollback hanya membatalkan
+        # perubahan yang belum di-commit pada percobaan ini.)
         await session.rollback()
         return []
 
-    fallback_count = quantity - sum(
-        1 for it in items if it.reserved_by_trx == transaction_id
+    fallback_count = quantity - len(reused) - sum(
+        1 for it in fresh if it.reserved_by_trx == transaction_id
     )
     for _ in range(fallback_count):
         # Fallback mengambil item tanpa reservasi: belum ada event -1.
@@ -774,13 +804,14 @@ async def finalize_reserved_stock_multi(
             session, product_id, "delta", delta=-1, ref=transaction_id
         )
 
-    for item in items:
+    for item in fresh:
         item.is_sold = True
         item.sold_at = datetime.utcnow()
         item.transaction_id = transaction_id
         item.reserved_by_trx = None
         item.reserved_until = None
     await session.commit()
+    items = reused + fresh
     for item in items:
         await session.refresh(item)
         # Dekripsi konten sebelum digunakan di fulfillment

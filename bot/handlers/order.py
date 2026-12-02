@@ -297,6 +297,13 @@ async def cb_check_transaction(
         # Pembayaran telah lunas di gateway! Eksekusi pengiriman instan
         product = await crud.get_product_by_id(session=session, product_id=trx.product_id)
         if product:
+            # Tandai LUNAS DULU sebelum deliver: bila pengiriman gagal
+            # (DM pembeli tidak bisa dikirim), transaksi tetap tercatat
+            # PAID dan ketukan tombol berikutnya tidak memfinalisasi
+            # stok baru untuk invoice yang sama.
+            trx = await crud.mark_transaction_paid(
+                session=session, transaction_id=trx.id
+            ) or trx
             await deliver_purchased_product(
                 bot=bot, session=session, transaction=trx, product=product
             )

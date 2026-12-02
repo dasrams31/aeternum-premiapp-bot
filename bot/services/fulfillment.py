@@ -118,6 +118,14 @@ async def deliver_purchased_product(
         f"{html_escape(product.name)} × {quantity}" if quantity > 1 else html_escape(product.name)
     )
 
+    # IDEMPOTEN: invoice yang sudah PAID dan sudah tercatat terkirim tidak
+    # boleh diproses ulang. Webhook/poller bisa memanggil fungsi ini berkali-
+    # kali untuk invoice yang sama; tanpa penjaga ini tiap pemanggilan ulang
+    # memfinalisasi stok baru dan mengirim ulang komisi/notifikasi.
+    if transaction.status == "PAID" and transaction.delivered_content:
+        logger.info(f"Order #{transaction.id} sudah pernah terkirim, lewati pengiriman ulang.")
+        return True
+
     # Hapus pesan invoice QRIS agar tidak menumpuk di chat pembeli
     if transaction.telegram_message_id:
         try:
